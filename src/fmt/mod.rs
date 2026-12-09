@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 use aho_corasick::AhoCorasick;
 
 use self::input::{basename, dirname, remove_extension};
+use crate::dir_entry::starts_with_dash;
 
 /// Designates what should be written to a buffer
 ///
@@ -118,7 +119,13 @@ impl FormatTemplate {
                 let mut s = OsString::new();
                 for token in tokens {
                     match token {
-                        Basename => s.push(Self::replace_separator(basename(path), path_separator)),
+                        Basename => {
+                            let name = basename(path);
+                            if starts_with_dash(Path::new(name)) {
+                                s.push("./");
+                            }
+                            s.push(Self::replace_separator(name, path_separator));
+                        }
                         BasenameNoExt => s.push(Self::replace_separator(
                             &remove_extension(basename(path).as_ref()),
                             path_separator,
@@ -214,6 +221,17 @@ fn token_from_pattern_id(id: u32) -> Token {
 mod fmt_tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn dash_basename_is_not_an_option() {
+        let templ = FormatTemplate::parse("{/}");
+        let expanded = templ
+            .generate(Path::new("folder/-rf.jpg"), Some("/"))
+            .into_string()
+            .unwrap();
+
+        assert_eq!(expanded, "./-rf.jpg");
+    }
 
     #[test]
     fn parse_no_placeholders() {

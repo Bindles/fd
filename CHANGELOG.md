@@ -2,6 +2,7 @@
 
 ## Features
 - Allow `--strip-cwd-prefix` with explicit search paths, see #2113 (@pederbe)
+- Allow `--exec-batch` batches to run in parallel when `--threads` is explicitly set to a value greater than 1, see #1760 (@Bindles)
 
 ## Bugfixes
 - Keep the `./` prefix on `{.}` and the other placeholders that remove a part of the path when the file name starts with `-`, so a command run with `--exec` does not read the placeholder as an option, see #2236

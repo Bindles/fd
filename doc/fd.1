@@ -321,7 +321,7 @@ Always output hyperlink escapes, regardless of color settings.
 .RE
 .TP
 .BI "\-j, \-\-threads " num
-Set number of threads to use for searching & executing (default: number of available CPU cores, up to a maximum of 64). Values above 1024 are rejected.
+Set number of threads to use for searching & executing (default: number of available CPU cores, up to a maximum of 64). Values above 1024 are rejected. Batches run by \-\-exec\-batch are only executed in parallel when this option is given explicitly with a value greater than 1.
 .TP
 .BI "\-S, \-\-size " size
 Limit results based on the size of files using the format
@@ -504,6 +504,13 @@ Execute
 once, with all search results as arguments.
 
 The order of the arguments is non-deterministic and should not be relied upon.
+
+By default, batches are run one after another and their output is streamed directly. If
+\-\-threads is explicitly set to a value greater than 1, batches are run in parallel, and the
+output of each batch is buffered in memory and printed together when that batch finishes. The
+order in which batch outputs appear is then not guaranteed, but the commands of each batch run in
+command-line order. In parallel mode, stdin is set to the null device and stdout/stderr are captured
+through pipes, so interactive commands and commands that check for a terminal are not suitable.
 
 This uses the same placeholders as "\-\-format" and "\-\-exec", but instead of expanding
 once per command invocation each argument containing a placeholder is expanding for every

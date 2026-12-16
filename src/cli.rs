@@ -575,6 +575,9 @@ pub struct Opts {
     /// Set number of threads to use for searching & executing (default: number
     /// of available CPU cores, up to a maximum of 64). Values above 1024 are
     /// rejected.
+    ///
+    /// Batches run by '--exec-batch' are only executed in parallel when this
+    /// option is given explicitly with a value greater than 1.
     #[arg(long, short = 'j', value_name = "num", hide_short_help = true, value_parser = parse_threads)]
     pub threads: Option<NonZeroUsize>,
 
@@ -959,6 +962,13 @@ impl clap::Args for Exec {
                 .long_help(
                     "Execute the given command once, with all search results as arguments.\n\
                      The order of the arguments is non-deterministic, and should not be relied upon.\n\
+                     By default, batches are run one after another and their output is streamed directly.\n\
+                     If '--threads' is explicitly set to a value greater than 1, batches are run in parallel.\n\
+                     The output of each batch is buffered in memory and printed together when that batch finishes,\n\
+                     so batch outputs are not interleaved. Batch output order is not guaranteed,\n\
+                     but each batch runs its commands in command-line order.\n\
+                     In parallel mode, stdin is set to the null device and stdout/stderr are captured through pipes,\n\
+                     so interactive commands and commands that check for a terminal are not suitable.\n\
                      One of the following placeholders is substituted before the command is executed:\n  \
                        '{}':   path (of all search results)\n  \
                        '{/}':  basename\n  \

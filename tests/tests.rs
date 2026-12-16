@@ -2377,6 +2377,206 @@ fn test_exec_batch_multi() {
 }
 
 #[test]
+fn test_exec_batch_parallel_multi_preserves_command_order() {
+    // TODO Test for windows
+    if cfg!(windows) {
+        return;
+    }
+
+    let te = TestEnv::new(DEFAULT_DIRS, DEFAULT_FILES);
+
+    let output = te.assert_success_and_get_output(
+        ".",
+        &[
+            "foo",
+            "--threads=2",
+            "--batch-size=2",
+            "--exec-batch",
+            "echo",
+            "first",
+            "{}",
+            ";",
+            "--exec-batch",
+            "echo",
+            "second",
+            "{}",
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<_> = stdout.lines().collect();
+    let (chunks, rest) = lines.as_chunks::<2>();
+    assert!(rest.is_empty(), "unexpected output: {lines:?}");
+    for chunk in chunks {
+        assert!(
+            chunk[0].starts_with("first ") && chunk[1].starts_with("second "),
+            "commands in a batch must run in order, got {chunk:?}"
+        );
+    }
+}
+
+#[test]
+fn test_exec_batch_parallel_output_not_interleaved() {
+    // TODO Test for windows
+    if cfg!(windows) {
+        return;
+    }
+
+    let te = TestEnv::new(&[], &["a.txt", "b.txt"]);
+    let script = r#"
+        echo "start $1"
+        sleep 0.2
+        echo "end $1"
+    "#;
+
+    let output = te.assert_success_and_get_output(
+        ".",
+        &[
+            "txt$",
+            "--strip-cwd-prefix",
+            "--threads=2",
+            "--batch-size=1",
+            "--exec-batch",
+            "sh",
+            "-c",
+            script,
+            "sh",
+            "{}",
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<_> = stdout.lines().collect();
+    let (chunks, rest) = lines.as_chunks::<2>();
+    assert!(rest.is_empty(), "unexpected output: {lines:?}");
+    for chunk in chunks {
+        let name = chunk[0]
+            .strip_prefix("start ")
+            .unwrap_or_else(|| panic!("unexpected line: {}", chunk[0]));
+        assert_eq!(
+            chunk[1],
+            format!("end {name}"),
+            "interleaved output: {lines:?}"
+        );
+    }
+}
+
+#[test]
+fn test_exec_batch_parallel() {
+    // TODO Test for windows
+    if cfg!(windows) {
+        return;
+    }
+
+    let te = TestEnv::new(DEFAULT_DIRS, DEFAULT_FILES);
+
+    let output = te.assert_success_and_get_output(
+        ".",
+        &[
+            "foo",
+            "--threads=4",
+            "--batch-size=2",
+            "--exec-batch",
+            "echo",
+            "{}",
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<_> = stdout.lines().collect();
+    assert_eq!(lines.len(), 3);
+    for line in &lines {
+        assert_eq!(2, line.split_whitespace().count());
+    }
+
+    let mut paths: Vec<_> = stdout
+        .lines()
+        .flat_map(|line| line.split_whitespace())
+        .collect();
+    paths.sort_unstable();
+    assert_eq!(
+        &paths,
+        &[
+            "./a.foo",
+            "./one/b.foo",
+            "./one/two/C.Foo2",
+            "./one/two/c.foo",
+            "./one/two/three/d.foo",
+            "./one/two/three/directory_foo"
+        ],
+    );
+
+    te.assert_failure_with_error(
+        &[
+            "a.foo",
+            "--threads=2",
+            "--exec-batch",
+            "bash",
+            "-c",
+            "exit 1",
+        ],
+        "",
+    );
+}
+
+#[test]
+fn test_exec_batch_parallel_command_not_found() {
+    // TODO Test for windows
+    if cfg!(windows) {
+        return;
+    }
+
+    let te = TestEnv::new(&[], &["a.txt", "b.txt"]);
+    te.assert_failure_with_error(
+        &[
+            "txt$",
+            "--threads=2",
+            "--batch-size=1",
+            "--exec-batch",
+            "fd-command-that-does-not-exist",
+        ],
+        "[fd error]: Command not found: \"fd-command-that-does-not-exist\"",
+    );
+}
+
+#[test]
+fn test_exec_batch_threads_runs_batches_in_parallel() {
+    // TODO Test for windows
+    if cfg!(windows) {
+        return;
+    }
+
+    // Each batch creates a "ready" file and waits for the other batch's ready
+    // file. This only succeeds if both batches run at the same time.
+    let te = TestEnv::new(&[], &["a.txt", "b.txt"]);
+    let script = r#"
+        name=$(basename "$1")
+        if [ "$name" = "a.txt" ]; then other=b.txt; else other=a.txt; fi
+        touch "$name.ready"
+        i=0
+        while [ "$i" -lt 200 ]; do
+            if [ -f "$other.ready" ]; then exit 0; fi
+            sleep 0.05
+            i=$((i + 1))
+        done
+        exit 1
+    "#;
+
+    te.assert_success_and_get_output(
+        ".",
+        &[
+            "txt$",
+            "--strip-cwd-prefix",
+            "--threads=2",
+            "--batch-size=1",
+            "--exec-batch",
+            "sh",
+            "-c",
+            script,
+            "sh",
+            "{}",
+        ],
+    );
+}
+
+#[test]
 fn test_exec_batch_with_limit() {
     // TODO Test for windows
     if cfg!(windows) {

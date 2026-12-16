@@ -240,6 +240,15 @@ If you do not include a placeholder, *fd* automatically adds a `{}` at the end.
 For `-x`/`--exec`, you can control the number of parallel jobs by using the `-j`/`--threads` option.
 Use `--threads=1` for serial execution.
 
+For `-X`/`--exec-batch`, batches are run one after another by default and their output is streamed
+directly. If you pass `--threads=N` with `N > 1` explicitly, batches are run in parallel (up to `N`
+at a time). The output of each batch is buffered in memory and printed together when that batch
+finishes, so the output of different batches is not interleaved. The order in which batch outputs
+appear is not guaranteed, but the commands of each batch always run in command-line order. In
+parallel mode, stdin is set to the null device and stdout/stderr are captured through pipes, so this
+mode is not suitable for interactive commands, commands that check for a terminal, or commands with
+very large output.
+
 ### Excluding specific files or directories
 
 Sometimes we want to ignore search results from a specific subdirectory. For example, we might

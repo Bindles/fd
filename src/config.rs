@@ -94,6 +94,10 @@ pub struct Config {
     /// unlimited.
     pub batch_size: usize,
 
+    /// Whether batches created by `--exec-batch` should run in parallel. This
+    /// is only enabled when the user explicitly requests more than one thread.
+    pub parallel_batch: bool,
+
     /// A list of glob patterns that should be excluded from the search.
     pub exclude_patterns: Vec<String>,
 

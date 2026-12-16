@@ -272,6 +272,10 @@ fn construct_config(mut opts: Opts) -> Result<Config> {
 
     let interactive_terminal = std::io::stdout().is_terminal();
 
+    // --exec-batch stays sequential (and streams output) unless the user
+    // explicitly asks for more than one thread.
+    let parallel_batch = opts.threads.is_some_and(|threads| threads.get() > 1);
+
     let colored_output = match opts.color {
         ColorWhen::Always => true,
         ColorWhen::Never => false,
@@ -346,6 +350,7 @@ fn construct_config(mut opts: Opts) -> Result<Config> {
             .map(crate::fmt::FormatTemplate::parse),
         command: command.map(Arc::new),
         batch_size: opts.batch_size,
+        parallel_batch,
         exclude_patterns: opts.exclude.iter().map(|p| String::from("!") + p).collect(),
         ignore_files: std::mem::take(&mut opts.ignore_file),
         size_constraints: size_limits,

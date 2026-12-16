@@ -59,5 +59,15 @@ pub fn batch(
             }
         });
 
-    cmd.execute_batch(paths, config.batch_size, config.path_separator.as_deref())
+    let threads = if config.parallel_batch {
+        config.threads
+    } else {
+        1
+    };
+    cmd.execute_batch(
+        paths,
+        config.batch_size,
+        config.path_separator.as_deref(),
+        threads,
+    )
 }

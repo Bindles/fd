@@ -99,25 +99,56 @@ impl CommandSet {
 
         match builders {
             Ok(mut builders) => {
+                let mut args = Vec::with_capacity(builders.len());
                 for path in paths {
-                    for builder in &mut builders {
-                        if let Err(e) = builder.push(&path, path_separator) {
+                    args.clear();
+                    args.extend(
+                        builders
+                            .iter()
+                            .map(|builder| builder.path_arg.generate(&path, path_separator)),
+                    );
+                    if builders
+                        .iter()
+                        .zip(&args)
+                        .any(|(builder, arg)| builder.would_flush(arg))
+                        && let Some(exit_code) = flush_batches(&mut builders)
+                    {
+                        return exit_code;
+                    }
+                    for (builder, arg) in builders.iter_mut().zip(args.drain(..)) {
+                        if let Err(e) = builder.push(arg) {
                             return handle_cmd_error(Some(&builder.cmd), e);
                         }
                     }
                 }
 
-                for builder in &mut builders {
-                    if let Err(e) = builder.finish() {
-                        return handle_cmd_error(Some(&builder.cmd), e);
-                    }
+                if let Some(exit_code) = flush_batches(&mut builders) {
+                    return exit_code;
                 }
-
                 merge_exitcodes(builders.iter().map(|b| b.exit_code()))
             }
             Err(e) => handle_cmd_error(None, e),
         }
     }
+}
+
+/// Run the current batch of every builder in order.
+fn flush_batches(builders: &mut [CommandBuilder]) -> Option<ExitCode> {
+    for builder in builders {
+        match builder.take_command() {
+            Ok(Some(mut cmd)) => match cmd.status() {
+                Ok(status) => {
+                    if !status.success() {
+                        builder.exit_code = ExitCode::GeneralError;
+                    }
+                }
+                Err(e) => return Some(handle_cmd_error(Some(&cmd), e)),
+            },
+            Ok(None) => {}
+            Err(e) => return Some(handle_cmd_error(Some(&builder.cmd), e)),
+        }
+    }
+    None
 }
 
 /// Represents a multi-exec command as it is built.
@@ -170,36 +201,38 @@ impl CommandBuilder {
         Ok(cmd)
     }
 
-    fn push(&mut self, path: &Path, separator: Option<&str>) -> io::Result<()> {
+    /// Returns true if adding `arg` would exceed the batch limit or the
+    /// maximum command-line size, so the current batch must be run first.
+    fn would_flush(&self, arg: &OsString) -> bool {
+        if self.count == 0 {
+            return false;
+        }
         if self.limit > 0 && self.count >= self.limit {
-            self.finish()?;
+            return true;
         }
-
-        let arg = self.path_arg.generate(path, separator);
-        if !self
+        !self
             .cmd
-            .args_would_fit(iter::once(&arg).chain(&self.post_args))
-        {
-            self.finish()?;
-        }
+            .args_would_fit(iter::once(arg).chain(&self.post_args))
+    }
 
+    /// Add a path argument to the current batch. The caller must flush the
+    /// batch first if `would_flush()` returns true.
+    fn push(&mut self, arg: OsString) -> io::Result<()> {
         self.cmd.try_arg(arg)?;
         self.count += 1;
         Ok(())
     }
 
-    fn finish(&mut self) -> io::Result<()> {
-        if self.count > 0 {
-            self.cmd.try_args(&self.post_args)?;
-            if !self.cmd.status()?.success() {
-                self.exit_code = ExitCode::GeneralError;
-            }
-
-            self.cmd = Self::new_command(&self.pre_args)?;
-            self.count = 0;
+    /// Take the current batch as a command, or `None` if the batch is empty.
+    fn take_command(&mut self) -> io::Result<Option<Command>> {
+        if self.count == 0 {
+            return Ok(None);
         }
 
-        Ok(())
+        self.cmd.try_args(&self.post_args)?;
+        let cmd = std::mem::replace(&mut self.cmd, Self::new_command(&self.pre_args)?);
+        self.count = 0;
+        Ok(Some(cmd))
     }
 
     fn exit_code(&self) -> ExitCode {
@@ -421,6 +454,141 @@ mod tests {
     #[test]
     fn tokens_multiple_batch() {
         assert!(CommandSet::new_batch(vec![vec!["echo", "{.}", "{}"]]).is_err());
+    }
+
+    #[test]
+    fn batch_builder_pushes_commands() {
+        let template = CommandTemplate::new(vec!["echo", "{}"], ExecutionMode::Batch).unwrap();
+        let mut builder = CommandBuilder::new(&template, 2).unwrap();
+
+        let a = builder.path_arg.generate(Path::new("a"), None);
+        assert!(!builder.would_flush(&a));
+        builder.push(a).unwrap();
+        let b = builder.path_arg.generate(Path::new("b"), None);
+        assert!(!builder.would_flush(&b));
+        builder.push(b).unwrap();
+        let c = builder.path_arg.generate(Path::new("c"), None);
+        assert!(builder.would_flush(&c));
+        let cmd = builder.take_command().unwrap().unwrap();
+        let args: Vec<_> = cmd
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, vec!["a", "b"]);
+
+        assert!(!builder.would_flush(&c));
+        builder.push(c).unwrap();
+        let d = builder.path_arg.generate(Path::new("d"), None);
+        assert!(!builder.would_flush(&d));
+        builder.push(d).unwrap();
+        let cmd = builder.take_command().unwrap().unwrap();
+        let args: Vec<_> = cmd
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, vec!["c", "d"]);
+        assert!(builder.take_command().unwrap().is_none());
+    }
+
+    #[test]
+    fn batch_command_order_is_preserved_when_argument_limit_flushes_one_command() {
+        if cfg!(windows) {
+            return;
+        }
+
+        use std::ffi::OsStr;
+
+        fn args_fit(
+            cmd: &Command,
+            path_arg: &OsStr,
+            post_args: &[String],
+            path_count: usize,
+        ) -> bool {
+            let mut args = Vec::with_capacity(path_count + post_args.len());
+            for _ in 0..path_count {
+                args.push(path_arg);
+            }
+            args.extend(post_args.iter().map(OsStr::new));
+            cmd.args_would_fit(args)
+        }
+
+        let output_dir = tempfile::tempdir().unwrap();
+        let output_path = output_dir.path().join("order");
+        let output_path = output_path.to_string_lossy().replace('\\', "/");
+        let path = PathBuf::from(format!("0-{}", "path".repeat(2048)));
+
+        let first_command = vec![
+            "sh".to_owned(),
+            "-c".to_owned(),
+            r#"printf 'first %s\n' "${2%%-*}" >> "$1""#.to_owned(),
+            "sh".to_owned(),
+            output_path.clone(),
+            "{}".to_owned(),
+        ];
+
+        let mut second_command = vec![
+            "sh".to_owned(),
+            "-c".to_owned(),
+            r#"printf 'second %s\n' "${2%%-*}" >> "$1""#.to_owned(),
+            "sh".to_owned(),
+            output_path.clone(),
+            "{}".to_owned(),
+        ];
+        let post_arg_start = second_command.len();
+
+        let second_template = CommandTemplate::new(&second_command, ExecutionMode::Batch).unwrap();
+        let second_builder = CommandBuilder::new(&second_template, 0).unwrap();
+        let path_arg = second_builder.path_arg.generate(&path, None);
+
+        // Scale the padding to the runner's effective ARG_MAX: one path fits,
+        // but two paths force this command to flush before the other command.
+        let padding = "x".repeat(4096);
+        while args_fit(
+            &second_builder.cmd,
+            path_arg.as_os_str(),
+            &second_command[post_arg_start..],
+            2,
+        ) {
+            second_command.push(padding.clone());
+            assert!(
+                second_command.len() < 4096,
+                "could not find test padding that triggers a one-command flush"
+            );
+        }
+        assert!(
+            args_fit(
+                &second_builder.cmd,
+                path_arg.as_os_str(),
+                &second_command[post_arg_start..],
+                1
+            ),
+            "one path plus post arguments should fit before the shared flush"
+        );
+
+        let paths = [path, PathBuf::from(format!("1-{}", "path".repeat(2048)))].into_iter();
+
+        let commands = CommandSet::new_batch(vec![first_command, second_command]).unwrap();
+        assert_eq!(ExitCode::Success, commands.execute_batch(paths, 0, None));
+
+        let output = std::fs::read_to_string(&output_path).unwrap();
+        let lines = output.lines().collect::<Vec<_>>();
+        assert_eq!(lines.len(), 4, "unexpected output: {lines:?}");
+        for index in ["0", "1"] {
+            let first = format!("first {index}");
+            let second = format!("second {index}");
+            let first_pos = lines
+                .iter()
+                .position(|line| *line == first)
+                .unwrap_or_else(|| panic!("missing {first:?} in {lines:?}"));
+            let second_pos = lines
+                .iter()
+                .position(|line| *line == second)
+                .unwrap_or_else(|| panic!("missing {second:?} in {lines:?}"));
+            assert!(
+                first_pos < second_pos,
+                "commands in a batch must run in CLI order, got {lines:?}"
+            );
+        }
     }
 
     #[test]

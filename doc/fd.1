@@ -519,7 +519,8 @@ Like \-\-exec, subsequent arguments are assumed to be part of
 until either the end of command arguments or a ';' argument. See above.
 
 Like \-\-exec, this can be used multiple times, in which case each command will be run in
-the order given.
+the order given for each batch. When one command reaches the batch-size or argument-size limit,
+all commands run their current batch in command-line order before the next batch starts.
 
 Examples:
 
